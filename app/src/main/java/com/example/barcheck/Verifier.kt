@@ -37,4 +37,38 @@ object Verifier {
         return Product(name, p.optString("brands").ifBlank { null }, p.optString("image_front_url").ifBlank { null }, host)
     }
 
-    private fun upcItemDb(code: String): Product? {
+    private fun upcItemDb(code: String): Product? { val body = get("https://api.upcitemdb.com/prod/trial/lookup?upc=$code") ?: return null
+        val items = JSONObject(body).optJSONArray("items") ?: return null
+        if (items.length() == 0) return null
+        val i = items.getJSONObject(0)
+        val img = i.optJSONArray("images")?.optString(0)
+        return Product(i.optString("title"), i.optString("brand").ifBlank { null }, img?.ifBlank { null }, "UPCitemdb")
+    }
+
+    suspend fun check(code: String): ScanResult = withContext(Dispatchers.IO) {
+        val notes = mutableListOf<String>()
+        val numeric = code.all { it.isDigit() }
+
+        if (numeric && !gtinValid(code)) {
+            return@withContext ScanResult(code, Verdict.INVALID, null,
+                listOf("The check digit is wrong or the length is unusual. Genuine printed barcodes are almost always valid. Be cautious."))
+        }
+        if (!numeric) notes += if (code.startsWith("http")) "QR code with a web link. It may be a brand verification page, or a scam. Check the domain before trusting it." else "QR code with text/data, not a standard product barcode."
+
+        val product = if (numeric) {
+            openFacts("world.openfoodfacts.org", code)
+                ?: openFacts("world.openbeautyfacts.org", code)
+                ?: openFacts("world.openproductsfacts.org", code)
+                ?: upcItemDb(code)
+        } else null
+
+        if (product == null) {
+            notes += "No match in public databases. This is common for local or new products and does not mean it is fake."
+            ScanResult(code, Verdict.UNKNOWN, null, notes)
+        } else {
+            notes += "The barcode is registered to this product. Compare name, brand and packaging with what you hold."
+            notes += "A barcode cannot prove authenticity: counterfeits can copy it. Check seals, batch/expiry, and the brand's official verification method."
+            ScanResult(code, Verdict.REGISTERED, product, notes)
+        }
+    }
+}
